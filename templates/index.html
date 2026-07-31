@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="全国のニュースを地図と一覧で確認できるNewsMap Japan">
+    <title>NewsMap Japan Ver.4.1</title>
+
+    <link rel="preconnect" href="https://unpkg.com">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <header class="site-header">
+        <div class="header-inner">
+            <div>
+                <p class="eyebrow">全国ニュース地図情報システム</p>
+                <h1>NewsMap Japan <span>Ver.4.1</span></h1>
+            </div>
+            <div class="api-badge" id="api-status" aria-live="polite">接続確認中</div>
+        </div>
+    </header>
+
+    <main class="page-shell">
+        <div id="new-news-notice" class="new-news-notice" hidden aria-live="polite">
+            <span id="new-news-notice-text"></span>
+            <button id="new-news-notice-close" type="button" aria-label="通知を閉じる">×</button>
+        </div>
+        <section class="stats-grid" aria-label="システム統計">
+            <article class="stat-card"><span>登録ニュース</span><strong id="news-count">-</strong></article>
+            <article class="stat-card"><span>地図表示可能</span><strong id="mapped-count">-</strong></article>
+            <article class="stat-card"><span>ニュース元</span><strong id="source-count">-</strong></article>
+            <article class="stat-card stat-wide"><span>最終更新</span><strong id="last-update">未実行</strong></article>
+        </section>
+
+        <section class="realtime-panel" aria-label="リアルタイム更新状態">
+            <div>
+                <strong id="realtime-status" class="live-badge paused">接続確認中</strong>
+                <span id="live-message">リアルタイム更新状態を確認しています</span><br>
+                <span id="next-update">次回更新時刻を確認中</span>
+            </div>
+            <button id="manual-refresh-button" type="button">画面を今すぐ更新</button>
+        </section>
+
+        <section class="control-panel" aria-label="ニュース絞り込み">
+            <div class="search-wrap">
+                <label for="search-input">キーワード</label>
+                <input id="search-input" type="search" placeholder="都道府県・市区町村・ニュース名を検索">
+            </div>
+            <div>
+                <label for="prefecture-select">都道府県</label>
+                <select id="prefecture-select"><option value="">すべて</option></select>
+            </div>
+            <fieldset class="filter-group category-filter">
+                <legend>表示カテゴリ</legend>
+                <div id="category-options" class="category-options" aria-label="表示カテゴリ"></div>
+                <p class="filter-help">「その他」は初期状態では非表示です。</p>
+            </fieldset>
+            <fieldset class="filter-group importance-filter">
+                <legend>表示レベル</legend>
+                <div class="importance-options">
+                    <label><input type="radio" name="importance" value="emergency"> 緊急</label>
+                    <label><input type="radio" name="importance" value="important"> 重要</label>
+                    <label><input type="radio" name="importance" value="normal" checked> 通常</label>
+                    <label><input type="radio" name="importance" value="all"> すべて</label>
+                </div>
+            </fieldset>
+            <div>
+                <label for="days-select">期間</label>
+                <select id="days-select">
+                    <option value="0">すべて</option>
+                    <option value="1">24時間以内</option>
+                    <option value="3">3日以内</option>
+                    <option value="7" selected>7日以内</option>
+                    <option value="30">30日以内</option>
+                </select>
+            </div>
+            <label class="check-control">
+                <input id="mapped-only" type="checkbox">
+                <span>地図表示できる記事のみ</span>
+            </label>
+            <label class="check-control">
+                <input id="bounds-only" type="checkbox">
+                <span>表示中の地図範囲だけ</span>
+            </label>
+            <button id="reset-button" type="button">条件をリセット</button>
+        </section>
+
+        <section class="content-grid">
+            <div class="map-card">
+                <div class="section-heading">
+                    <div><p class="eyebrow">MAP</p><h2>ニュース地図</h2></div>
+                    <div class="map-heading-actions">
+                        <button id="current-location-button" class="current-location-button" type="button" aria-label="現在地を地図に表示">
+                            <span aria-hidden="true">◎</span> 現在地
+                        </button>
+                        <fieldset class="map-mode-switch" aria-label="地図表示方式">
+                            <label><input type="radio" name="map-mode" value="pins" checked> ピン</label>
+                            <label><input type="radio" name="map-mode" value="heat"> ヒートマップ</label>
+                        </fieldset>
+                        <span id="map-count">0件表示</span>
+                    </div>
+                </div>
+                <div id="map" aria-label="全国ニュース地図"></div>
+                <p class="map-note">初期表示は最新300件です。「現在地」で自分の周辺へ移動できます。ピンを押しても一覧へ自動移動しません。</p>
+            </div>
+
+            <aside class="news-card">
+                <section class="ranking-panel" aria-labelledby="ranking-title">
+                    <div class="ranking-heading"><h2 id="ranking-title">地域別ニュース件数</h2><span>直近7日</span></div>
+                    <ol id="location-ranking" class="location-ranking"><li>集計中...</li></ol>
+                </section>
+                <div class="section-heading sticky-heading">
+                    <div><p class="eyebrow">LATEST</p><h2>ニュース一覧</h2></div>
+                    <span id="result-count">0件</span>
+                </div>
+                <div id="loading" class="state-message">読み込み中です...</div>
+                <div id="empty-state" class="state-message" hidden>条件に一致するニュースがありません。</div>
+                <div id="news-list" class="news-list"></div>
+                <div class="load-more-wrap">
+                    <button id="load-more-button" type="button" hidden>さらに100件表示</button>
+                </div>
+            </aside>
+        </section>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+    <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

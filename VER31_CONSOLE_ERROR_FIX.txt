@@ -1,0 +1,12 @@
+NewsMap Japan Ver.3.1 コンソールエラー修正版
+
+修正内容:
+- app.js:476 の addEventListener null エラーを修正
+- リアルタイム状態パネルと「画面を今すぐ更新」ボタンをHTMLへ追加
+- 一部UI要素が存在しなくても初期化が止まらないように安全化
+- 統計、カテゴリ、表示レベルの読み込みが正常に継続
+
+起動:
+1. Ctrl+C で停止
+2. python run_realtime.py
+3. ブラウザで Ctrl+F5
