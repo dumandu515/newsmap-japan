@@ -72,7 +72,6 @@ class NewsRepository:
         inserted_count = 0
         skipped_count = 0
         failed_count = 0
-
         connection = get_connection()
         try:
             # 直近14日分を一度だけ読み込み、記事ごとのDB全件検索を避ける。
@@ -87,13 +86,11 @@ class NewsRepository:
                 for row in recent_rows
                 if len(ArticleService.duplicate_key(row["title"])) >= 18
             }
-
             for article in articles:
                 source_name = article.get("source", "Google News")
                 source_id = self._get_source_id_with_connection(
                     connection, source_name
                 )
-
                 try:
                     # URLが異なる転載記事でも、見出しが実質同一なら重複保存しない。
                     title = str(article.get("title", ""))
@@ -101,7 +98,6 @@ class NewsRepository:
                     if len(duplicate_key) >= 18 and duplicate_key in existing_title_keys:
                         skipped_count += 1
                         continue
-
                     connection.execute(
                         """
                         INSERT INTO news (
@@ -150,7 +146,6 @@ class NewsRepository:
                         failed_count += 1
                 except (KeyError, TypeError, ValueError):
                     failed_count += 1
-
             connection.commit()
         except Exception:
             connection.rollback()
@@ -164,6 +159,30 @@ class NewsRepository:
             "failed_count": failed_count,
         }
 
+    def delete_old_articles(self, retention_days: int = 7) -> int:
+        """保存期間を超えたニュースを公開日時基準で物理削除する。"""
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+
+        date_modifier = f"-{retention_days} days"
+
+        with get_connection() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM news
+                WHERE (
+                    datetime(published_at) IS NOT NULL
+                    AND datetime(published_at) < datetime('now', ?)
+                )
+                OR (
+                    datetime(published_at) IS NULL
+                    AND datetime(fetched_at) < datetime('now', ?)
+                )
+                """,
+                (date_modifier, date_modifier),
+            )
+            return max(cursor.rowcount, 0)
+
     @staticmethod
     def _get_source_id_with_connection(
         connection: sqlite3.Connection,
@@ -176,7 +195,6 @@ class NewsRepository:
 
         if row:
             return int(row["id"])
-
         cursor = connection.execute(
             """
             INSERT OR IGNORE INTO sources (name, source_type, base_url)
