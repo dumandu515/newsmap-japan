@@ -21,6 +21,8 @@ IMPORTANT_KEYWORDS = EMERGENCY_KEYWORDS + (
     "詐欺", "暴行", "傷害", "窃盗", "救助", "遭難", "交通規制",
 )
 NORMAL_CATEGORIES = ("災害", "事故", "事件", "交通", "イベント")
+PRECISE_LOCATION_SOURCES = ("station_name", "municipality_name")
+FAVORITE_INITIAL_QUOTA = 250
 
 
 @app.before_request
@@ -58,7 +60,9 @@ def stats():
         ).fetchone()["count"]
         mapped_count = connection.execute(
             """SELECT COUNT(*) AS count FROM news WHERE is_visible = 1
-               AND latitude IS NOT NULL AND longitude IS NOT NULL"""
+               AND latitude IS NOT NULL AND longitude IS NOT NULL
+               AND location_source IN ('station_name', 'municipality_name')
+               AND municipality <> ''"""
         ).fetchone()["count"]
         source_count = connection.execute(
             "SELECT COUNT(*) AS count FROM sources WHERE is_active = 1"
@@ -89,17 +93,47 @@ def _keyword_clause(keywords: tuple[str, ...]) -> tuple[str, list[str]]:
     return "(" + " OR ".join(parts) + ")", params
 
 
+def _split_search_keywords(value: str) -> list[str]:
+    """空白・読点・カンマ区切りの検索語を、AND検索用に分割する。"""
+    terms = [term.strip() for term in re.split(r"[\s,、]+", value) if term.strip()]
+    # 同じ語の重複を除き、極端に長いクエリによる負荷も抑える。
+    return list(dict.fromkeys(terms))[:8]
+
+
+def _normalize_for_compare(value: str | None) -> str:
+    text = re.sub(r"\s+", "", (value or "").lower())
+    return re.sub(r"[\W_]+", "", text, flags=re.UNICODE)
+
+
+def _summary_is_duplicate(title: str | None, summary: str | None) -> bool:
+    title_key = _normalize_for_compare(title)
+    summary_key = _normalize_for_compare(summary)
+    if not title_key or not summary_key:
+        return False
+    if title_key == summary_key:
+        return True
+    # タイトルをそのまま再掲し、末尾に媒体名等が付いただけの概要も除外する。
+    shorter, longer = sorted((title_key, summary_key), key=len)
+    return len(shorter) >= 12 and longer.startswith(shorter) and len(longer) - len(shorter) <= 24
+
+
 def _auto_summary(title: str | None, summary: str | None) -> list[str]:
     """外部APIを使わない日本語向け抽出型3行要約。"""
-    title_text = (title or "").strip()
+    title_text = re.sub(r"\s+", " ", (title or "").strip())
     source = re.sub(r"\s+", " ", (summary or "").strip())
-    if not source:
-        return [title_text] if title_text else []
+    if not source or _summary_is_duplicate(title_text, source):
+        return []
 
-    sentences = [part.strip(" ・") for part in re.split(r"(?<=[。！？!?])\s*|[\n\r]+", source) if part.strip(" ・")]
+    sentences = [
+        part.strip(" ・")
+        for part in re.split(r"(?<=[。！？!?])\s*|[\n\r]+", source)
+        if part.strip(" ・")
+    ]
     lines: list[str] = []
     for sentence in sentences:
-        if sentence == title_text or sentence in lines:
+        if _summary_is_duplicate(title_text, sentence):
+            continue
+        if any(_normalize_for_compare(sentence) == _normalize_for_compare(line) for line in lines):
             continue
         if len(sentence) > 72:
             sentence = sentence[:69].rstrip() + "…"
@@ -107,21 +141,21 @@ def _auto_summary(title: str | None, summary: str | None) -> list[str]:
         if len(lines) == 3:
             break
 
-    if not lines and source:
-        lines.append(source[:69].rstrip() + ("…" if len(source) > 69 else ""))
     return lines
 
 
 @app.route("/api/news")
 def news():
-    keyword = request.args.get("q", "").strip()
+    keyword_text = request.args.get("q", "").strip()
+    keywords = _split_search_keywords(keyword_text)
     prefecture = request.args.get("prefecture", "").strip()
+    favorite_prefecture = request.args.get("favorite_prefecture", "").strip()
     categories = [c.strip() for c in request.args.getlist("category") if c.strip()]
     importance = request.args.get("importance", "normal").strip()
     mapped_only = request.args.get("mapped_only", "0") == "1"
 
     try:
-        limit = min(max(int(request.args.get("limit", 300)), 1), 1000)
+        limit = min(max(int(request.args.get("limit", 600)), 1), 1000)
         offset = max(int(request.args.get("offset", 0)), 0)
         days = min(max(int(request.args.get("days", 0)), 0), 3650)
         north, south = _float_arg("north"), _float_arg("south")
@@ -139,10 +173,14 @@ def news():
 
     where = ["is_visible = 1"]
     params: list[object] = []
-    if keyword:
-        where.append("(title LIKE ? OR summary LIKE ? OR address LIKE ? OR municipality LIKE ?)")
+    for keyword in keywords:
+        where.append(
+            "(title LIKE ? OR summary LIKE ? OR address LIKE ? OR "
+            "municipality LIKE ? OR prefecture LIKE ? OR category LIKE ?)"
+        )
         pattern = f"%{keyword}%"
-        params.extend([pattern] * 4)
+        params.extend([pattern] * 6)
+
     if prefecture:
         where.append("prefecture = ?")
         params.append(prefecture)
@@ -167,7 +205,12 @@ def news():
         return jsonify({"error": "表示レベルが正しくありません。"}), 400
 
     if mapped_only or has_all_bounds:
-        where.append("latitude IS NOT NULL AND longitude IS NOT NULL")
+        placeholders = ",".join("?" for _ in PRECISE_LOCATION_SOURCES)
+        where.append(
+            f"latitude IS NOT NULL AND longitude IS NOT NULL "
+            f"AND location_source IN ({placeholders}) AND municipality <> ''"
+        )
+        params.extend(PRECISE_LOCATION_SOURCES)
     if days:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
         where.append("datetime(fetched_at) >= datetime(?)")
@@ -177,25 +220,69 @@ def news():
         params.extend([south, north, west, east])
 
     where_sql = " AND ".join(where)
+    columns = """id, title, summary, article_url, source_name,
+                 prefecture, municipality, address, latitude, longitude,
+                 category, published_at, fetched_at,
+                 location_source, location_confidence"""
+
     with get_connection() as connection:
         total = connection.execute(
             f"SELECT COUNT(*) AS count FROM news WHERE {where_sql}", params
         ).fetchone()["count"]
-        rows = connection.execute(
-            f"""SELECT id, title, summary, article_url, source_name,
-                       prefecture, municipality, address, latitude, longitude,
-                       category, published_at, fetched_at,
-                       location_source, location_confidence
-                FROM news WHERE {where_sql}
-                ORDER BY datetime(fetched_at) DESC, id DESC
-                LIMIT ? OFFSET ?""",
-            [*params, limit, offset],
-        ).fetchall()
+
+        if favorite_prefecture and not prefecture:
+            favorite_quota = min(FAVORITE_INITIAL_QUOTA, limit)
+            rows = connection.execute(
+                f"""WITH ranked AS (
+                        SELECT {columns},
+                               CASE WHEN prefecture = ? THEN 0 ELSE 1 END AS favorite_group,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY CASE WHEN prefecture = ? THEN 0 ELSE 1 END
+                                   ORDER BY datetime(fetched_at) DESC, id DESC
+                               ) AS group_rank
+                          FROM news
+                         WHERE {where_sql}
+                    )
+                    SELECT {columns}
+                      FROM ranked
+                     ORDER BY CASE
+                                  WHEN favorite_group = 0 AND group_rank <= ? THEN 0
+                                  WHEN favorite_group = 1 THEN 1
+                                  ELSE 2
+                              END,
+                              datetime(fetched_at) DESC, id DESC
+                     LIMIT ? OFFSET ?""",
+                [favorite_prefecture, favorite_prefecture, *params, favorite_quota, limit, offset],
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                f"""SELECT {columns}
+                      FROM news WHERE {where_sql}
+                     ORDER BY datetime(fetched_at) DESC, id DESC
+                     LIMIT ? OFFSET ?""",
+                [*params, limit, offset],
+            ).fetchall()
+
     items = [dict(row) for row in rows]
     for item in items:
+        # 都道府県までしか判定できない記事は一覧には残すが、地図には出さない。
+        if item.get("location_source") == "prefecture_name" or not item.get("municipality"):
+            item["latitude"] = None
+            item["longitude"] = None
+
+        if _summary_is_duplicate(item.get("title"), item.get("summary")):
+            item["summary"] = ""
         item["auto_summary"] = _auto_summary(item.get("title"), item.get("summary"))
-    return jsonify({"items": items, "total": total, "limit": limit,
-                    "offset": offset, "has_more": offset + len(items) < total})
+
+    return jsonify({
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(items) < total,
+        "search_terms": keywords,
+        "favorite_prefecture": favorite_prefecture,
+    })
 
 
 @app.route("/api/filters")
@@ -232,7 +319,11 @@ def dashboard():
             (week_cutoff.strftime("%Y-%m-%d %H:%M:%S"),),
         ).fetchone()["count"]
         mapped_count = connection.execute(
-            "SELECT COUNT(*) AS count FROM news WHERE is_visible = 1 AND latitude IS NOT NULL AND longitude IS NOT NULL"
+            """SELECT COUNT(*) AS count FROM news
+                 WHERE is_visible = 1
+                   AND latitude IS NOT NULL AND longitude IS NOT NULL
+                   AND location_source IN ('station_name', 'municipality_name')
+                   AND municipality <> ''"""
         ).fetchone()["count"]
         total_count = connection.execute(
             "SELECT COUNT(*) AS count FROM news WHERE is_visible = 1"
@@ -276,6 +367,7 @@ def rankings():
                  FROM news
                 WHERE is_visible = 1
                   AND latitude IS NOT NULL AND longitude IS NOT NULL
+                  AND location_source IN ('station_name', 'municipality_name')
                   AND municipality <> ''
                   AND datetime(fetched_at) >= datetime(?)
                 GROUP BY prefecture, municipality, address
