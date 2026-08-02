@@ -559,3 +559,66 @@ input[type="search"]:focus, select:focus { border-color: var(--blue); box-shadow
     .map-mode-switch { width: 100%; }
     #map { min-height: 360px; }
 }
+
+/* Ver.4.5 同じ出来事の関連記事を1件に集約 */
+.related-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #e0ecff;
+    color: #174ea6;
+    font-size: 0.64rem;
+    font-weight: 900;
+}
+.related-wrap { margin-top: 9px; }
+.related-toggle {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #1d5fd1;
+    cursor: pointer;
+    font-size: 0.76rem;
+    font-weight: 850;
+}
+.related-toggle:hover { text-decoration: underline; }
+.related-articles {
+    margin-top: 8px;
+    padding: 6px 10px;
+    border: 1px solid #d8e4f7;
+    border-radius: 10px;
+    background: #f7faff;
+}
+.related-articles[hidden] { display: none; }
+.related-articles ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.related-article-item {
+    padding: 8px 0;
+    border-top: 1px solid #dfe7f2;
+}
+.related-article-item:first-child { border-top: 0; }
+.related-article-item span {
+    display: block;
+    margin-bottom: 3px;
+    color: #667085;
+    font-size: 0.68rem;
+    font-weight: 700;
+}
+.related-article-item a {
+    display: block;
+    color: #174ea6;
+    font-size: 0.76rem;
+    font-weight: 750;
+    line-height: 1.45;
+    text-decoration: none;
+}
+.related-article-item a:hover { text-decoration: underline; }
+
+@media (max-width: 680px) {
+    .related-articles { padding: 5px 9px; }
+    .related-article-item a { font-size: 0.8rem; }
+}
