@@ -1,6 +1,7 @@
 const JAPAN_BOUNDS = L.latLngBounds([20.0, 122.0], [46.5, 154.0]);
-const INITIAL_LIMIT = 300;
-const API_LOAD_MORE_LIMIT = 100;
+const INITIAL_LIMIT = 600;
+const API_LOAD_MORE_LIMIT = 200;
+const FAVORITE_STORAGE_KEY = "newsmap-favorite-prefecture";
 const LIST_INITIAL_COUNT = 20;
 const LIST_STEP = 20;
 const SCREEN_REFRESH_MS = 60_000;
@@ -36,6 +37,8 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
 }).addTo(map);
 
 const markerCluster = L.markerClusterGroup({
+    animate: false,
+    animateAddingMarkers: false,
     showCoverageOnHover: false,
     maxClusterRadius: 42,
     spiderfyOnMaxZoom: false,
@@ -87,6 +90,7 @@ const elements = {
     lastUpdate: document.getElementById("last-update"),
     search: document.getElementById("search-input"),
     prefecture: document.getElementById("prefecture-select"),
+    favoritePrefecture: document.getElementById("favorite-prefecture-select"),
     categoryOptions: document.getElementById("category-options"),
     days: document.getElementById("days-select"),
     mappedOnly: document.getElementById("mapped-only"),
@@ -225,6 +229,27 @@ function categoryMeta(category) {
     return CATEGORY_META[category] || CATEGORY_META["その他"];
 }
 
+function readStoredFavorite() {
+    try {
+        return localStorage.getItem(FAVORITE_STORAGE_KEY) || "";
+    } catch (error) {
+        console.warn("お気に入り県を読み込めませんでした。", error);
+        return "";
+    }
+}
+
+function storeFavorite(value) {
+    try {
+        if (value) {
+            localStorage.setItem(FAVORITE_STORAGE_KEY, value);
+        } else {
+            localStorage.removeItem(FAVORITE_STORAGE_KEY);
+        }
+    } catch (error) {
+        console.warn("お気に入り県を保存できませんでした。", error);
+    }
+}
+
 async function loadFilters() {
     // 都道府県はAPIの成否に関係なく47都道府県を必ず表示する。
     if (elements.prefecture) {
@@ -235,6 +260,24 @@ async function loadFilters() {
                 `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`,
             );
         }
+    }
+
+    if (elements.favoritePrefecture) {
+        elements.favoritePrefecture.innerHTML = '<option value="">設定なし</option>';
+        for (const name of JAPAN_PREFECTURES) {
+            elements.favoritePrefecture.insertAdjacentHTML(
+                "beforeend",
+                `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`,
+            );
+        }
+        const savedFavorite = readStoredFavorite();
+        if (JAPAN_PREFECTURES.includes(savedFavorite)) {
+            elements.favoritePrefecture.value = savedFavorite;
+        }
+        elements.favoritePrefecture.classList.toggle(
+            "has-favorite",
+            Boolean(elements.favoritePrefecture.value),
+        );
     }
 
     let categories = [...DEFAULT_CATEGORIES, "その他"];
@@ -275,6 +318,9 @@ function currentQuery({ limit = INITIAL_LIMIT, offset = 0 } = {}) {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (elements.search.value.trim()) params.set("q", elements.search.value.trim());
     if (elements.prefecture.value) params.set("prefecture", elements.prefecture.value);
+    if (elements.favoritePrefecture?.value) {
+        params.set("favorite_prefecture", elements.favoritePrefecture.value);
+    }
     for (const category of selectedCategories()) params.append("category", category);
     params.set("importance", selectedImportance());
     if (elements.days.value !== "0") params.set("days", elements.days.value);
@@ -365,9 +411,10 @@ function createNewsCard(item) {
     const meta = categoryMeta(item.category);
     const autoSummaryLines = Array.isArray(item.auto_summary) ? item.auto_summary.filter(Boolean).slice(0, 3) : [];
     const autoSummary = autoSummaryLines.length
-        ? `<div class="auto-summary"><strong>自動3行要約（ローカル処理）</strong><ul>${autoSummaryLines.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul></div>`
+        ? `<div class="auto-summary"><strong>自動要約（ローカル処理）</strong><ul>${autoSummaryLines.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul></div>`
         : "";
-    const summary = item.summary
+    // 自動要約と元概要を同時に並べず、同じ内容が二重に見えないようにする。
+    const summary = !autoSummaryLines.length && item.summary
         ? `<div class="summary-wrap">
                <p class="news-summary is-collapsed">${escapeHtml(item.summary)}</p>
                <button class="summary-toggle" type="button" aria-expanded="false">概要をもっと見る</button>
@@ -429,6 +476,8 @@ function renderNewsList() {
 }
 
 function rebuildMarkers(items) {
+    // Safariで地図アニメーション中にクラスターを更新すると例外が出るため停止してから再構築する。
+    map.stop();
     markerCluster.clearLayers();
     state.markers.clear();
     state.heatPoints = [];
@@ -664,6 +713,13 @@ function startScreenRefresh() {
 
 elements.search?.addEventListener("input", scheduleLoad);
 elements.prefecture?.addEventListener("change", () => loadNews());
+elements.favoritePrefecture?.addEventListener("change", () => {
+    const value = elements.favoritePrefecture.value;
+    storeFavorite(value);
+    elements.favoritePrefecture.classList.toggle("has-favorite", Boolean(value));
+    state.fittedInitialBounds = false;
+    loadNews();
+});
 elements.days?.addEventListener("change", () => loadNews());
 elements.mappedOnly?.addEventListener("change", () => loadNews());
 elements.boundsOnly?.addEventListener("change", () => loadNews());
