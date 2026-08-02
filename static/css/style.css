@@ -109,6 +109,20 @@ input[type="search"], select {
     color: var(--ink);
 }
 input[type="search"]:focus, select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgb(30 94 255 / 12%); }
+
+.favorite-prefecture-wrap {
+    min-width: 0;
+}
+.favorite-prefecture-wrap .filter-help {
+    margin-top: 5px;
+    line-height: 1.35;
+}
+.favorite-prefecture-wrap select.has-favorite {
+    border-color: #f59e0b;
+    background: #fffbeb;
+    color: #92400e;
+    font-weight: 700;
+}
 .check-control { min-height: 43px; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.82rem; font-weight: 700; white-space: nowrap; }
 .check-control input { width: 17px; height: 17px; accent-color: var(--blue); }
 #reset-button {
