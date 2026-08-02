@@ -4,20 +4,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="全国のニュースを地図と一覧で確認できるNewsMap Japan">
-    <title>NewsMap Japan Ver.4.1</title>
+    <title>NewsMap Japan Ver.4.3</title>
 
     <link rel="preconnect" href="https://unpkg.com">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
     <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='4.3') }}">
 </head>
 <body>
     <header class="site-header">
         <div class="header-inner">
             <div>
                 <p class="eyebrow">全国ニュース地図情報システム</p>
-                <h1>NewsMap Japan <span>Ver.4.1</span></h1>
+                <h1>NewsMap Japan <span>Ver.4.3</span></h1>
             </div>
             <div class="api-badge" id="api-status" aria-live="polite">接続確認中</div>
         </div>
@@ -47,11 +47,18 @@
         <section class="control-panel" aria-label="ニュース絞り込み">
             <div class="search-wrap">
                 <label for="search-input">キーワード</label>
-                <input id="search-input" type="search" placeholder="都道府県・市区町村・ニュース名を検索">
+                <input id="search-input" type="search" placeholder="例：福岡 地震（複数語はAND検索）">
             </div>
             <div>
                 <label for="prefecture-select">都道府県</label>
                 <select id="prefecture-select"><option value="">すべて</option></select>
+            </div>
+            <div class="favorite-prefecture-wrap">
+                <label for="favorite-prefecture-select">お気に入りの県</label>
+                <select id="favorite-prefecture-select">
+                    <option value="">設定なし</option>
+                </select>
+                <p class="filter-help">選んだ県のピンを優先して多めに表示します。</p>
             </div>
             <fieldset class="filter-group category-filter">
                 <legend>表示カテゴリ</legend>
@@ -104,7 +111,7 @@
                     </div>
                 </div>
                 <div id="map" aria-label="全国ニュース地図"></div>
-                <p class="map-note">初期表示は最新300件です。「現在地」で自分の周辺へ移動できます。ピンを押しても一覧へ自動移動しません。</p>
+                <p class="map-note">初期表示は最新600件です。お気に入りの県は最大250件を優先表示します。「現在地」で自分の周辺へ移動できます。ピンを押しても一覧へ自動移動しません。</p>
             </div>
 
             <aside class="news-card">
@@ -120,7 +127,7 @@
                 <div id="empty-state" class="state-message" hidden>条件に一致するニュースがありません。</div>
                 <div id="news-list" class="news-list"></div>
                 <div class="load-more-wrap">
-                    <button id="load-more-button" type="button" hidden>さらに100件表示</button>
+                    <button id="load-more-button" type="button" hidden>さらにニュースを取得</button>
                 </div>
             </aside>
         </section>
@@ -129,6 +136,6 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
     <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js', v='4.3') }}"></script>
 </body>
 </html>
