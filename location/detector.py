@@ -379,8 +379,6 @@ class LocationDetector:
 
         matches.sort(key=len, reverse=True)
         prefecture = matches[0]
-        coordinates = self.prefecture_coordinates.get(prefecture, {})
-
         return {
             "prefecture": prefecture,
             "municipality": "",
@@ -389,8 +387,10 @@ class LocationDetector:
             "station_name": "",
             "operator": "",
             "line_name": "",
-            "latitude": coordinates.get("latitude"),
-            "longitude": coordinates.get("longitude"),
+            # 都道府県までしか特定できない記事に代表座標を付けると、
+            # 特定の市へ大量のニュースが集まって見えるため地図には出さない。
+            "latitude": None,
+            "longitude": None,
             "location_source": "prefecture_name",
             "location_confidence": self.PREFECTURE_CONFIDENCE,
             "matched_text": prefecture,
