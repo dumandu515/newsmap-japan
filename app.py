@@ -22,7 +22,8 @@ IMPORTANT_KEYWORDS = EMERGENCY_KEYWORDS + (
 )
 NORMAL_CATEGORIES = ("災害", "事故", "事件", "交通", "イベント")
 PRECISE_LOCATION_SOURCES = ("station_name", "municipality_name")
-FAVORITE_INITIAL_QUOTA = 250
+PREFECTURE_PIN_QUOTA = 10
+FAVORITE_PIN_QUOTA = 100
 
 
 @app.before_request
@@ -230,29 +231,62 @@ def news():
             f"SELECT COUNT(*) AS count FROM news WHERE {where_sql}", params
         ).fetchone()["count"]
 
-        if favorite_prefecture and not prefecture:
-            favorite_quota = min(FAVORITE_INITIAL_QUOTA, limit)
+        # 全国表示では、単純な新着順だけにすると投稿数の多い地域へ偏るため、
+        # 位置が正確に判定できた記事を各都道府県から最大10件ずつ先に確保する。
+        # お気に入り県がある場合は、その県の正確なピンを最大100件まで優先する。
+        # 都道府県指定中・地図範囲指定中は、通常の新着順を維持する。
+        if not prefecture and not has_all_bounds:
+            favorite_quota = min(FAVORITE_PIN_QUOTA, limit)
+            prefecture_quota = min(PREFECTURE_PIN_QUOTA, limit)
             rows = connection.execute(
                 f"""WITH ranked AS (
                         SELECT {columns},
-                               CASE WHEN prefecture = ? THEN 0 ELSE 1 END AS favorite_group,
+                               CASE
+                                   WHEN latitude IS NOT NULL
+                                    AND longitude IS NOT NULL
+                                    AND location_source IN ('station_name', 'municipality_name')
+                                    AND municipality <> ''
+                                   THEN 1 ELSE 0
+                               END AS is_precisely_mapped,
                                ROW_NUMBER() OVER (
-                                   PARTITION BY CASE WHEN prefecture = ? THEN 0 ELSE 1 END
-                                   ORDER BY datetime(fetched_at) DESC, id DESC
-                               ) AS group_rank
+                                   PARTITION BY prefecture
+                                   ORDER BY CASE
+                                                WHEN latitude IS NOT NULL
+                                                 AND longitude IS NOT NULL
+                                                 AND location_source IN ('station_name', 'municipality_name')
+                                                 AND municipality <> ''
+                                                THEN 0 ELSE 1
+                                            END,
+                                            datetime(fetched_at) DESC, id DESC
+                               ) AS prefecture_rank
                           FROM news
                          WHERE {where_sql}
                     )
                     SELECT {columns}
                       FROM ranked
                      ORDER BY CASE
-                                  WHEN favorite_group = 0 AND group_rank <= ? THEN 0
-                                  WHEN favorite_group = 1 THEN 1
+                                  WHEN ? <> ''
+                                   AND prefecture = ?
+                                   AND is_precisely_mapped = 1
+                                   AND prefecture_rank <= ?
+                                  THEN 0
+                                  WHEN prefecture <> ''
+                                   AND is_precisely_mapped = 1
+                                   AND prefecture_rank <= ?
+                                  THEN 1
                                   ELSE 2
                               END,
                               datetime(fetched_at) DESC, id DESC
                      LIMIT ? OFFSET ?""",
-                [favorite_prefecture, favorite_prefecture, *params, favorite_quota, limit, offset],
+                [
+                    *params,
+                    favorite_prefecture,
+                    favorite_prefecture,
+                    favorite_quota,
+                    prefecture_quota,
+                    limit,
+                    offset,
+                ],
             ).fetchall()
         else:
             rows = connection.execute(
