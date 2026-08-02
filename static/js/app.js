@@ -61,8 +61,10 @@ const heatLayer = typeof L.heatLayer === "function"
     : null;
 
 const state = {
+    rawItems: [],
     items: [],
     markers: new Map(),
+    mappedStoryCount: 0,
     debounceTimer: null,
     mapTimer: null,
     total: 0,
@@ -76,6 +78,9 @@ const state = {
     heatPoints: [],
     currentLocationMarker: null,
     currentLocationAccuracy: null,
+    popupOpen: false,
+    pendingBoundsRefresh: false,
+    mapReloadPauseUntil: 0,
 };
 
 const elements = {
@@ -336,7 +341,148 @@ function currentQuery({ limit = INITIAL_LIMIT, offset = 0 } = {}) {
     return params;
 }
 
+function normalizeStoryTitle(value) {
+    let text = String(value || "").normalize("NFKC").toLowerCase();
+    // 末尾の媒体名だけを除き、数字表現と記号の差を吸収する。
+    text = text.replace(/\s+[-–—｜|]\s+[^-–—｜|]{1,50}$/u, "");
+    text = text.replace(/\d+/g, "0");
+    text = text.replace(/[\s　!！?？。、,，・:：;；"'“”‘’()（）\[\]【】<>＜＞…‥⇒→←]/g, "");
+    return text;
+}
+
+function storyBigrams(value) {
+    const result = new Set();
+    for (let index = 0; index < value.length - 1; index += 1) {
+        result.add(value.slice(index, index + 2));
+    }
+    return result;
+}
+
+function storyTitleSimilarity(leftTitle, rightTitle) {
+    const left = normalizeStoryTitle(leftTitle);
+    const right = normalizeStoryTitle(rightTitle);
+    if (!left || !right) return 0;
+    if (left === right) return 1;
+
+    const shorter = left.length <= right.length ? left : right;
+    const longer = left.length > right.length ? left : right;
+    if (shorter.length >= 20 && longer.includes(shorter)) {
+        return Math.max(0.82, shorter.length / longer.length);
+    }
+
+    const leftSet = storyBigrams(left);
+    const rightSet = storyBigrams(right);
+    if (!leftSet.size || !rightSet.size) return 0;
+    let shared = 0;
+    for (const gram of leftSet) {
+        if (rightSet.has(gram)) shared += 1;
+    }
+    return (2 * shared) / (leftSet.size + rightSet.size);
+}
+
+function storyTimestamp(item) {
+    const value = item.published_at || item.fetched_at;
+    const timestamp = value ? new Date(value).getTime() : NaN;
+    return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function storyTimesAreClose(left, right) {
+    const leftTime = storyTimestamp(left);
+    const rightTime = storyTimestamp(right);
+    if (leftTime === null || rightTime === null) return true;
+    return Math.abs(leftTime - rightTime) <= 36 * 60 * 60 * 1000;
+}
+
+function storyLocationKey(item) {
+    const prefecture = String(item.prefecture || "").trim();
+    const municipality = String(item.municipality || "").trim();
+    const address = String(item.address || "").trim();
+    // 市区町村が分かる記事は市区町村単位、分からない記事は県単位で候補を分ける。
+    return municipality
+        ? `${prefecture}|${municipality}`
+        : `${prefecture}|${address || "位置不明"}`;
+}
+
+function articlesDescribeSameStory(left, right) {
+    if (String(left.category || "") !== String(right.category || "")) return false;
+    if (storyLocationKey(left) !== storyLocationKey(right)) return false;
+    if (!storyTimesAreClose(left, right)) return false;
+
+    const hasMunicipality = Boolean(left.municipality && right.municipality);
+    const threshold = hasMunicipality ? 0.52 : 0.72;
+    return storyTitleSimilarity(left.title, right.title) >= threshold;
+}
+
+function groupRelatedArticles(items) {
+    const buckets = new Map();
+    const groups = [];
+
+    for (const item of items) {
+        const bucketKey = `${storyLocationKey(item)}|${String(item.category || "その他")}`;
+        if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+        const candidateGroups = buckets.get(bucketKey);
+
+        // 代表記事だけでなく、既に入った関連記事とも比較して表現違いを連鎖的にまとめる。
+        let matchedGroup = null;
+        for (const group of candidateGroups) {
+            if (group.articles.some(article => articlesDescribeSameStory(article, item))) {
+                matchedGroup = group;
+                break;
+            }
+        }
+
+        if (matchedGroup) {
+            matchedGroup.articles.push(item);
+        } else {
+            const group = { representative: item, articles: [item] };
+            candidateGroups.push(group);
+            groups.push(group);
+        }
+    }
+
+    return groups.map(group => {
+        const related = [...group.articles].sort((left, right) => {
+            const leftTime = storyTimestamp(left) || 0;
+            const rightTime = storyTimestamp(right) || 0;
+            return rightTime - leftTime || Number(right.id) - Number(left.id);
+        });
+        const representative = related[0] || group.representative;
+        return {
+            ...representative,
+            related_count: related.length,
+            related_articles: related.map(article => ({
+                id: article.id,
+                title: article.title,
+                article_url: article.article_url,
+                source_name: article.source_name,
+                published_at: article.published_at,
+                fetched_at: article.fetched_at,
+                category: article.category,
+            })),
+            member_ids: related.map(article => article.id),
+        };
+    });
+}
+
 function popupHtml(item) {
+    const related = Array.isArray(item.related_articles) ? item.related_articles : [];
+    if (related.length > 1) {
+        const visibleItems = related.slice(0, 6);
+        const links = visibleItems.map(article => `
+            <li class="group-popup-item">
+                <span>${escapeHtml(article.source_name || "ニュース")}・${escapeHtml(formatDate(article.published_at || article.fetched_at))}</span>
+                <a href="${escapeHtml(article.article_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(article.title)}</a>
+            </li>`).join("");
+        const remaining = related.length - visibleItems.length;
+        return `<div class="popup-content grouped-popup">
+            <strong>${escapeHtml(item.title)}</strong>
+            <p>📍 ${escapeHtml(item.address || item.prefecture || "場所不明")}</p>
+            <p><b>関連記事 ${related.length}件</b></p>
+            <ul>${links}</ul>
+            ${remaining > 0 ? `<p class="group-popup-more">ほか${remaining}件</p>` : ""}
+        </div>`;
+    }
+
     return `<div class="popup-content">
         <strong>${escapeHtml(item.title)}</strong>
         <p>${escapeHtml(item.address || item.prefecture || "場所不明")}</p>
@@ -349,15 +495,19 @@ function groupedPopupHtml(items) {
     const first = items[0];
     const location = first.address || first.prefecture || "場所不明";
     const visibleItems = items.slice(0, 8);
-    const links = visibleItems.map(item => `
+    const links = visibleItems.map(item => {
+        const relatedCount = Number(item.related_count) || 1;
+        const relatedLabel = relatedCount > 1 ? `・関連記事${relatedCount}件` : "";
+        return `
         <li class="group-popup-item">
-            <span>${escapeHtml(item.category)}・${escapeHtml(formatDate(item.published_at))}</span>
+            <span>${escapeHtml(item.category)}・${escapeHtml(formatDate(item.published_at))}${escapeHtml(relatedLabel)}</span>
             <a href="${escapeHtml(item.article_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title)}</a>
-        </li>`).join("");
+        </li>`;
+    }).join("");
     const remaining = items.length - visibleItems.length;
 
     return `<div class="popup-content grouped-popup">
-        <strong>📍 ${escapeHtml(location)}（${items.length}件）</strong>
+        <strong>📍 ${escapeHtml(location)}（${items.length}件の出来事）</strong>
         <ul>${links}</ul>
         ${remaining > 0 ? `<p class="group-popup-more">ほか${remaining}件は下のニュース一覧から確認できます</p>` : ""}
     </div>`;
@@ -420,11 +570,29 @@ function createNewsCard(item) {
                <button class="summary-toggle" type="button" aria-expanded="false">概要をもっと見る</button>
            </div>`
         : "";
+    const relatedArticles = Array.isArray(item.related_articles) ? item.related_articles : [];
+    const relatedCount = Number(item.related_count) || relatedArticles.length || 1;
+    const relatedBadge = relatedCount > 1
+        ? `<span class="related-badge">関連記事 ${relatedCount}件</span>`
+        : "";
+    const relatedPanel = relatedCount > 1
+        ? `<div class="related-wrap">
+               <button class="related-toggle" type="button" aria-expanded="false">関連記事を見る（${relatedCount}件）</button>
+               <div class="related-articles" hidden>
+                   <ul>${relatedArticles.map(article => `
+                       <li class="related-article-item">
+                           <span>${escapeHtml(article.source_name || "ニュース")}・${escapeHtml(formatDate(article.published_at || article.fetched_at))}</span>
+                           <a href="${escapeHtml(article.article_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(article.title)}</a>
+                       </li>`).join("")}</ul>
+               </div>
+           </div>`
+        : "";
 
     return `<article class="news-item" data-news-id="${item.id}" tabindex="0">
         <div class="news-meta">
             <span class="category-badge"><span class="category-dot" style="background:${meta.color}"></span>${escapeHtml(item.category)}</span>
             ${isNewArticle(item) ? '<span class="new-badge">NEW</span>' : ''}
+            ${relatedBadge}
             <span>${escapeHtml(formatDate(item.published_at))}</span>
             <span>${escapeHtml(item.source_name)}</span>
         </div>
@@ -432,7 +600,8 @@ function createNewsCard(item) {
         ${autoSummary}
         ${summary}
         <p class="news-location">${hasLocation ? "📍" : "○"} ${escapeHtml(location)}</p>
-        <a class="news-link" href="${escapeHtml(item.article_url)}" target="_blank" rel="noopener noreferrer">元記事を読む</a>
+        ${relatedPanel}
+        <a class="news-link" href="${escapeHtml(item.article_url)}" target="_blank" rel="noopener noreferrer">${relatedCount > 1 ? "代表記事を読む" : "元記事を読む"}</a>
     </article>`;
 }
 
@@ -462,6 +631,19 @@ function bindVisibleCards() {
                 toggle.textContent = expanded ? "概要をもっと見る" : "概要を閉じる";
             });
         }
+
+        const relatedToggle = card.querySelector(".related-toggle");
+        const relatedPanel = card.querySelector(".related-articles");
+        if (relatedToggle && relatedPanel) {
+            relatedToggle.addEventListener("click", event => {
+                event.stopPropagation();
+                const expanded = relatedToggle.getAttribute("aria-expanded") === "true";
+                relatedToggle.setAttribute("aria-expanded", String(!expanded));
+                relatedPanel.hidden = expanded;
+                const count = card.querySelectorAll(".related-article-item").length;
+                relatedToggle.textContent = expanded ? `関連記事を見る（${count}件）` : "関連記事を閉じる";
+            });
+        }
     });
 }
 
@@ -480,6 +662,7 @@ function rebuildMarkers(items) {
     map.stop();
     markerCluster.clearLayers();
     state.markers.clear();
+    state.mappedStoryCount = 0;
     state.heatPoints = [];
     const markerBatch = [];
     const groups = new Map();
@@ -488,6 +671,7 @@ function rebuildMarkers(items) {
         const hasLocation = Number.isFinite(item.latitude) && Number.isFinite(item.longitude);
         if (!hasLocation) continue;
         state.heatPoints.push([item.latitude, item.longitude, 1]);
+        state.mappedStoryCount += 1;
         const key = coordinateGroupKey(item);
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(item);
@@ -503,16 +687,20 @@ function rebuildMarkers(items) {
         const popup = isGrouped ? groupedPopupHtml(groupItems) : popupHtml(first);
 
         const marker = L.marker([first.latitude, first.longitude], { icon }).bindPopup(popup, {
-            maxWidth: isGrouped ? 360 : 280,
+            maxWidth: isGrouped || Number(first.related_count) > 1 ? 360 : 280,
         });
 
         marker.on("click", () => {
+            // ポップアップの自動パンで moveend が発生しても、
+            // 表示範囲フィルターが直ちに再取得してポップアップを消さないようにする。
+            pauseBoundsReload(1400);
             document.querySelectorAll(".news-item.active").forEach(node => node.classList.remove("active"));
             document.querySelector(`[data-news-id="${first.id}"]`)?.classList.add("active");
         });
 
         for (const item of groupItems) {
-            state.markers.set(item.id, marker);
+            const memberIds = Array.isArray(item.member_ids) && item.member_ids.length ? item.member_ids : [item.id];
+            for (const memberId of memberIds) state.markers.set(memberId, marker);
         }
         markerBatch.push(marker);
     }
@@ -533,12 +721,12 @@ function applyMapMode() {
     }
     if (elements.mapCount) {
         const suffix = wantsHeat ? "件を密度表示" : "件表示";
-        elements.mapCount.textContent = `${state.markers.size.toLocaleString("ja-JP")}${suffix}`;
+        elements.mapCount.textContent = `${state.mappedStoryCount.toLocaleString("ja-JP")}${suffix}`;
     }
 }
 
 function updateCounts() {
-    elements.resultCount.textContent = `${state.total.toLocaleString("ja-JP")}件中 ${Math.min(state.visibleListCount, state.items.length).toLocaleString("ja-JP")}件表示`;
+    elements.resultCount.textContent = `${state.total.toLocaleString("ja-JP")}記事中 ${Math.min(state.visibleListCount, state.items.length).toLocaleString("ja-JP")}件の出来事を表示`;
     applyMapMode();
     elements.empty.hidden = state.items.length !== 0;
 }
@@ -550,17 +738,17 @@ async function loadNews({ appendApi = false, silent = false } = {}) {
     elements.empty.hidden = true;
     elements.loadMore.disabled = true;
 
-    const offset = appendApi ? state.items.length : 0;
+    const offset = appendApi ? state.rawItems.length : 0;
     const limit = appendApi ? API_LOAD_MORE_LIMIT : INITIAL_LIMIT;
 
     try {
         const data = await fetchJson(`/api/news?${currentQuery({ limit, offset }).toString()}`);
         if (appendApi) {
-            const knownIds = new Set(state.items.map(item => item.id));
-            state.items.push(...data.items.filter(item => !knownIds.has(item.id)));
+            const knownIds = new Set(state.rawItems.map(item => item.id));
+            state.rawItems.push(...data.items.filter(item => !knownIds.has(item.id)));
         } else {
             const previousNewestId = state.lastNewestId;
-            state.items = data.items;
+            state.rawItems = data.items;
             state.visibleListCount = LIST_INITIAL_COUNT;
             state.lastNewestId = data.items[0]?.id ?? null;
 
@@ -577,13 +765,14 @@ async function loadNews({ appendApi = false, silent = false } = {}) {
             }
         }
 
+        state.items = groupRelatedArticles(state.rawItems);
         state.total = data.total;
         state.apiHasMore = data.has_more;
         rebuildMarkers(state.items);
         renderNewsList();
         updateCounts();
 
-        if (!appendApi && !state.fittedInitialBounds && !elements.boundsOnly.checked && state.markers.size > 0) {
+        if (!appendApi && !state.fittedInitialBounds && !elements.boundsOnly.checked && state.mappedStoryCount > 0) {
             const bounds = markerCluster.getBounds();
             if (bounds.isValid()) {
                 state.fittedInitialBounds = true;
@@ -611,9 +800,9 @@ async function revealMore() {
     }
 
     if (state.apiHasMore) {
-        const previousLength = state.items.length;
+        const previousVisible = state.visibleListCount;
         await loadNews({ appendApi: true });
-        state.visibleListCount = Math.min(previousLength + LIST_STEP, state.items.length);
+        state.visibleListCount = Math.min(previousVisible + LIST_STEP, state.items.length);
         renderNewsList();
         updateCounts();
     }
@@ -697,17 +886,54 @@ function scheduleLoad() {
     state.debounceTimer = setTimeout(() => loadNews(), 350);
 }
 
+function pauseBoundsReload(milliseconds = 1200) {
+    state.mapReloadPauseUntil = Math.max(
+        state.mapReloadPauseUntil,
+        Date.now() + milliseconds,
+    );
+    clearTimeout(state.mapTimer);
+}
+
 function scheduleMapLoad() {
     if (!elements.boundsOnly || !elements.boundsOnly.checked) return;
+
+    // ピンのポップアップ表示中は、地図の自動パンで発生した moveend を保留する。
+    // ここでマーカーを再構築すると、開いたニュース一覧が一瞬で閉じてしまう。
+    if (state.popupOpen) {
+        state.pendingBoundsRefresh = true;
+        clearTimeout(state.mapTimer);
+        return;
+    }
+
+    const remainingPause = Math.max(0, state.mapReloadPauseUntil - Date.now());
     clearTimeout(state.mapTimer);
-    state.mapTimer = setTimeout(() => loadNews(), 450);
+    state.mapTimer = setTimeout(() => {
+        if (state.popupOpen) {
+            state.pendingBoundsRefresh = true;
+            return;
+        }
+        if (state.loading) {
+            state.pendingBoundsRefresh = true;
+            state.mapTimer = setTimeout(scheduleMapLoad, 500);
+            return;
+        }
+        if (Date.now() < state.mapReloadPauseUntil) {
+            scheduleMapLoad();
+            return;
+        }
+        state.pendingBoundsRefresh = false;
+        loadNews();
+    }, Math.max(450, remainingPause + 80));
 }
 
 function startScreenRefresh() {
     clearInterval(state.screenRefreshTimer);
     state.screenRefreshTimer = setInterval(async () => {
         if (document.hidden || state.loading) return;
-        await Promise.allSettled([loadStatus(), loadNews({ silent: true })]);
+        // 読んでいるポップアップを60秒更新で閉じない。
+        const tasks = [loadStatus()];
+        if (!state.popupOpen) tasks.push(loadNews({ silent: true }));
+        await Promise.allSettled(tasks);
     }, SCREEN_REFRESH_MS);
 }
 
@@ -733,6 +959,24 @@ elements.manualRefresh?.addEventListener("click", async () => {
     elements.manualRefresh.textContent = "画面を今すぐ更新";
 });
 document.querySelectorAll('input[name="importance"]').forEach(input => input.addEventListener("change", () => loadNews()));
+markerCluster.on("clusterclick", () => {
+    // クラスターを押した直後のズームでは、アニメーション終了まで再取得を待つ。
+    pauseBoundsReload(1400);
+});
+
+map.on("popupopen", () => {
+    state.popupOpen = true;
+    clearTimeout(state.mapTimer);
+});
+
+map.on("popupclose", () => {
+    state.popupOpen = false;
+    if (state.pendingBoundsRefresh && elements.boundsOnly?.checked) {
+        state.pendingBoundsRefresh = false;
+        scheduleMapLoad();
+    }
+});
+
 map.on("moveend", scheduleMapLoad);
 document.querySelectorAll('input[name="map-mode"]').forEach(input => {
     input.addEventListener("change", () => {
