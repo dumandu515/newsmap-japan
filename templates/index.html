@@ -4,20 +4,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="全国のニュースを地図と一覧で確認できるNewsMap Japan">
-    <title>NewsMap Japan Ver.4.3</title>
+    <title>NewsMap Japan</title>
 
     <link rel="preconnect" href="https://unpkg.com">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
     <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='4.3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='5.0') }}">
 </head>
 <body>
     <header class="site-header">
         <div class="header-inner">
             <div>
                 <p class="eyebrow">全国ニュース地図情報システム</p>
-                <h1>NewsMap Japan <span>Ver.4.3</span></h1>
+                <h1>NewsMap Japan <span>卒業研究版</span></h1>
             </div>
             <div class="api-badge" id="api-status" aria-live="polite">接続確認中</div>
         </div>
@@ -111,7 +111,7 @@
                     </div>
                 </div>
                 <div id="map" aria-label="全国ニュース地図"></div>
-                <p class="map-note">初期表示は最新600件です。お気に入りの県は最大250件を優先表示します。「現在地」で自分の周辺へ移動できます。</p>
+                <p class="map-note">最新ニュースを最大600件表示します。お気に入りの県は優先表示されます。</p>
             </div>
 
             <aside class="news-card">
@@ -136,6 +136,6 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
     <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
-    <script src="{{ url_for('static', filename='js/app.js', v='4.3') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js', v='5.0') }}"></script>
 </body>
 </html>
